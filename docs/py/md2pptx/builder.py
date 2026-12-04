@@ -20,6 +20,8 @@ from pptx import Presentation
 from pptx.oxml.ns import qn
 
 from .parser import Block, Deck, Slide, TextItem, is_progress_table, parse, parse_pct, progress_column
+from .parser import math_mode
+from .texmath import to_omml, to_runs, UnsupportedTeX
 
 EMU = 914400
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -34,6 +36,17 @@ P = "http://schemas.openxmlformats.org/presentationml/2006/main"
 
 # 本文エリア（インチ）: タイトルの下からページ番号の上まで
 CONTENT_X, CONTENT_Y, CONTENT_W, CONTENT_BOTTOM = 0.45, 1.25, 12.45, 6.9
+MATH_EM = 1.15    # 数式画像の 1em（本文の文字サイズに対する倍率。MathJax の字は小ぶりなので少し大きく）
+MATH_GAP = 0.15   # 数式ブロックの上下の間
+MC_NS = "http://schemas.openxmlformats.org/markup-compatibility/2006"
+A14_NS = "http://schemas.microsoft.com/office/drawing/2010/main"
+P_NS_URI = "http://schemas.openxmlformats.org/presentationml/2006/main"
+A_NS_URI = "http://schemas.openxmlformats.org/drawingml/2006/main"
+R_NS_URI = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+
+
+def _xml_escape(t: str) -> str:
+    return t.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
 
 
 def emu(inch: float) -> int:
@@ -70,7 +83,8 @@ def cell_lines(text: str, pt: float, width_in: float) -> int:
 
 
 # ---------------------------------------------------------------- インライン書式
-INLINE_RE = re.compile(r"(\*\*(.+?)\*\*|__(.+?)__|`([^`]+)`|\*(?!\s)(.+?)\*|\[([^\]]+)\]\(([^)]+)\))")
+INLINE_RE = re.compile(r"(\*\*(.+?)\*\*|__(.+?)__|`([^`]+)`|\*(?!\s)(.+?)\*|\[([^\]]+)\]\(([^)]+)\)"
+                       r"|(?<!\\)\$(?=\S)([^$\n]+?)(?<=\S)(?<!\\)\$(?!\d))")
 
 
 BR_RE = re.compile(r"\s*<br\s*/?>\s*", re.I)
@@ -100,10 +114,12 @@ def _inline_segment(text: str):
             runs.append((m.group(5), {"i": True}))
         elif m.group(6):
             runs.append((m.group(6), {"link": m.group(7)}))
+        elif m.group(8):
+            runs += to_runs(m.group(8))  # 文中の数式は、上付き・下付きなどを使った文字にする
         pos = m.end()
     if pos < len(text):
         runs.append((text[pos:], {}))
-    return runs
+    return [(t.replace("\\$", "$"), st) for t, st in runs]
 
 
 def plain(text: str) -> str:
@@ -194,6 +210,8 @@ def set_text(container, paragraphs, size_pt=None, color=None):
                 rPr.set("b", "1")
             if st.get("i"):
                 rPr.set("i", "1")
+            if st.get("bl"):
+                rPr.set("baseline", str(st["bl"]))
             if st.get("code"):
                 _set_font(rPr, "Consolas")
             if color or st.get("link"):
@@ -417,8 +435,11 @@ def parse_date(s: str, default_year=None):
 
 # ---------------------------------------------------------------- 本体
 class Builder:
-    def __init__(self, template=None, images=None, base_dir=".", placeholders=False):
+    def __init__(self, template=None, images=None, base_dir=".", placeholders=False, math=None):
         self.prs = Presentation(template or DEFAULT_TEMPLATE)
+        # 数式ブロックの画像（Web 画面が MathJax で描いたもの）: TeX -> {"png": bytes, "w": em, "h": em}
+        self.math = math or {}
+        self.math_mode = "image"
         self.parts = Parts(self.prs)
         self.n_orig = len(self.prs.slides._sldIdLst)
         self.images = images or {}   # ファイル名 -> bytes（Web アップロード）
@@ -441,10 +462,16 @@ class Builder:
     def _finish(self, slide, notes):
         # 図形 ID を振り直す
         nid = 2
+        last = None
         for c in slide.shapes._spTree.iter(qn("p:cNvPr")):
             if c.get("id") == "1":
                 continue
+            # PowerPoint の数式（Choice）と代わりの画像（Fallback）は同じ図形なので同じ ID
+            if last is not None and any(a.tag == f"{{{MC_NS}}}Fallback" for a in c.iterancestors()):
+                c.set("id", last)
+                continue
             c.set("id", str(nid))
+            last = str(nid)
             nid += 1
         if notes:
             slide.notes_slide.notes_text_frame.text = "\n\n".join(notes)
@@ -485,22 +512,29 @@ class Builder:
             })
         return paras
 
+    def _text_height(self, items, size, width):
+        total = 0.0
+        for it in items:
+            sz = max(size - 2 * it.level, 12)
+            indent = 0.0 if it.kind == "para" else 0.375 + 0.5 * it.level
+            lines = sum(wrapped_lines(seg, sz, width - 0.2 - indent)
+                        for seg in plain(it.text).split("\n"))
+            total += lines * sz * 1.2 / 72 + 0.08
+        return total + 0.15
+
     def _fit_text(self, items, width, height, base=24):
         for size in (base, 22, 20, 18, 16, 14, 12):
-            total = 0.0
-            for it in items:
-                sz = max(size - 2 * it.level, 12)
-                indent = 0.0 if it.kind == "para" else 0.375 + 0.5 * it.level
-                lines = sum(wrapped_lines(seg, sz, width - 0.2 - indent)
-                            for seg in plain(it.text).split("\n"))
-                total += lines * sz * 1.2 / 72 + 0.08
-            if total + 0.15 <= height:
-                return size, total + 0.15
+            used = self._text_height(items, size, width)
+            if used <= height:
+                return size, used
         self.warnings.append("本文が長いため 12pt でも収まらない可能性があります")
         return 12, height
 
-    def add_text(self, slide, items, x, y, w, h, base=24):
-        size, used = self._fit_text(items, w, h, base)
+    def add_text(self, slide, items, x, y, w, h, base=24, size=None):
+        if size is None:
+            size, used = self._fit_text(items, w, h, base)
+        else:
+            used = self._text_height(items, size, w)
         body = self._add(slide, self.parts.get("body"))
         set_xfrm(body, x, y, w, min(h, used))  # 下に画像などを置くので、枠は文字の高さに合わせる
         paras = self._text_paragraphs(items)
@@ -1018,24 +1052,34 @@ class Builder:
         s = self._content_slide(slide_md.title)
         x, y, w = CONTENT_X, CONTENT_Y, CONTENT_W
         bottom = CONTENT_BOTTOM
-        texts = [b for b in slide_md.blocks if b.kind in ("text", "quote")]
         images = [b for b in slide_md.blocks if b.kind == "image"]
         others = [b for b in slide_md.blocks if b.kind in ("table", "code")]
 
-        items = []
-        for b in texts:
-            if b.kind == "quote":
-                items += [TextItem(t) for t in b.body.split("\n") if t.strip()]
-            else:
-                items += b.items
+        # 文章と数式は書いた順に並べる: [("text", [TextItem]) | ("math", Block)]
+        flow = []
+        for b in slide_md.blocks:
+            if b.kind in ("text", "quote"):
+                its = [TextItem(t) for t in b.body.split("\n") if t.strip()] if b.kind == "quote" else b.items
+                if flow and flow[-1][0] == "text":
+                    flow[-1][1].extend(its)
+                else:
+                    flow.append(("text", list(its)))
+            elif b.kind == "math":
+                flow.append(("math", b))
 
-        # 文章・表・コードを上から並べ、画像はその下に置く
+        # 文章・数式・表・コードを上から並べ、画像はその下に置く
         cur = y
         remaining_blocks = len(others) + (1 if images else 0)
-        if items:
-            max_h = (bottom - cur) if not remaining_blocks else (bottom - cur) * 0.45
-            used = self.add_text(s, items, x, cur, w, max_h)
-            cur += min(used, max_h) + 0.15
+        if flow:
+            max_h = (bottom - cur) if not remaining_blocks else (bottom - cur) * (0.45 if len(flow) == 1 else 0.6)
+            size = self._fit_flow(flow, w, max_h)
+            for kind, v in flow:
+                if kind == "text":
+                    used = self.add_text(s, v, x, cur, w, bottom - cur, size=size)
+                    cur += used + 0.05
+                else:
+                    cur += self.add_math(s, v, x, cur, w, size) + MATH_GAP
+            cur += 0.1
         for b in others:
             avail = bottom - cur
             if b.kind == "table":
@@ -1047,9 +1091,106 @@ class Builder:
             self.add_images(s, images, x, cur, w, max(1.0, bottom - cur))
         self._finish(s, slide_md.notes)
 
+    # -- 数式ブロック
+    def _math_box(self, tex, size, w):
+        """数式ブロックの大きさ（インチ）。画面から画像の寸法が来ていればそれを使う。"""
+        info = self.math.get(tex)
+        em = size * MATH_EM / 72
+        if info:
+            mw, mh = float(info["w"]) * em, float(info["h"]) * em
+        else:
+            lines = tex.count("\\\\") + 1
+            mw, mh = text_width_in(tex, size) * 0.55, lines * size * 1.5 / 72
+        if mw > w:  # 横幅に入らなければ縮める
+            mh, mw = mh * w / mw, w
+        return mw, mh
+
+    def _fit_flow(self, flow, w, max_h):
+        """文章と数式がまとめて収まる文字サイズ。"""
+        for size in (24, 22, 20, 18, 16, 14, 12):
+            total = 0.0
+            for kind, v in flow:
+                total += self._text_height(v, size, w) + 0.05 if kind == "text" else \
+                    self._math_box(v.body, size, w)[1] + MATH_GAP
+            if total <= max_h:
+                return size
+        self.warnings.append("本文と数式が長いため 12pt でも収まらない可能性があります")
+        return 12
+
+    def add_math(self, slide, blk, x, y, w, size):
+        """数式ブロックを置く。PowerPoint の数式か画像か（blk.lang ＞ 文書の math: 指定）。高さを返す。"""
+        tex = blk.body
+        mode = math_mode(blk.lang) or self.math_mode
+        if blk.lang and not math_mode(blk.lang):
+            self.warnings.append(f"数式の指定 {{{blk.lang}}} は使えません（image か powerpoint）")
+        mw, mh = self._math_box(tex, size, w)
+        px = x + (w - mw) / 2
+        info = self.math.get(tex)
+        png = bytes(info["png"]) if info and info.get("png") is not None else None
+        short = tex if len(tex) <= 30 else tex[:30] + "…"
+        if mode == "powerpoint":
+            try:
+                omml = to_omml(tex, size)  # PowerPoint の数式は本文と同じ大きさ
+            except UnsupportedTeX as e:
+                if png is None:
+                    self.warnings.append(f"数式「{short}」を入れられないので TeX のまま載せました（{e}）")
+                    self.add_code(slide, tex, x, y, w, mh + 0.3)
+                    return mh + 0.3
+                self.warnings.append(f"数式「{short}」は PowerPoint の数式にできないので画像にしました（{e}）")
+                mode = "image"
+            else:
+                self._native_math(slide, tex, omml, px, y, mw, mh, png)
+                return mh
+        if png is None:
+            # Web 版では書き方の誤り（画面に理由を表示済み）、コマンドライン版では画像を作る手段がない
+            self.warnings.append(f"数式「{short}」を画像にできないので TeX のまま載せました"
+                                 "（書き方の誤りか、コマンドライン版のため。画像の数式は Web 版で作れます）")
+            self.add_code(slide, tex, x, y, w, mh + 0.3)
+            return mh + 0.3
+        pic = slide.shapes.add_picture(io.BytesIO(png), emu(px), emu(y), emu(mw), emu(mh))
+        pic.name = "数式"
+        pic._element.nvPicPr.cNvPr.set("descr", tex)
+        return mh
+
+    def _native_math(self, slide, tex, omml, x, y, w, h, png):
+        """PowerPoint の数式。PowerPoint 以外（Keynote など）向けに、同じ式の画像を代わりに付ける。"""
+        xfrm = (f'<a:xfrm><a:off x="{emu(x)}" y="{emu(y)}"/><a:ext cx="{emu(w)}" cy="{emu(h)}"/></a:xfrm>'
+                '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>')
+        body = ('<a:bodyPr wrap="none" lIns="0" tIns="0" rIns="0" bIns="0" anchor="ctr">'
+                '<a:noAutofit/></a:bodyPr><a:lstStyle/>')
+        if png is not None:
+            _, rid = slide.part.get_or_add_image_part(io.BytesIO(png))
+            fb_fill = f'<a:blipFill><a:blip r:embed="{rid}"/><a:stretch><a:fillRect/></a:stretch></a:blipFill>'
+            fb_text = '<a:p><a:endParaRPr lang="ja-JP"/></a:p>'
+        else:
+            fb_fill = "<a:noFill/>"
+            fb_text = f'<a:p><a:pPr algn="ctr"/><a:r><a:rPr lang="en-US"/><a:t>{_xml_escape(tex)}</a:t></a:r></a:p>'
+        xml = (
+            f'<mc:AlternateContent xmlns:mc="{MC_NS}" xmlns:p="{P_NS_URI}" '
+            f'xmlns:a="{A_NS_URI}" xmlns:r="{R_NS_URI}">'
+            f'<mc:Choice xmlns:a14="{A14_NS}" Requires="a14"><p:sp>'
+            f'<p:nvSpPr><p:cNvPr id="2" name="数式" descr="{_xml_escape(tex)}"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>'
+            f'<p:spPr>{xfrm}<a:noFill/></p:spPr>'
+            f'<p:txBody>{body}<a:p><a:pPr algn="ctr"/><a14:m/><a:endParaRPr lang="en-US"/></a:p></p:txBody>'
+            f'</p:sp></mc:Choice>'
+            f'<mc:Fallback><p:sp>'
+            f'<p:nvSpPr><p:cNvPr id="2" name="数式" descr="{_xml_escape(tex)}"/><p:cNvSpPr txBox="1">'
+            f'<a:spLocks noRot="1" noChangeAspect="1" noMove="1" noResize="1" noEditPoints="1" '
+            f'noAdjustHandles="1" noChangeArrowheads="1" noChangeShapeType="1" noTextEdit="1"/></p:cNvSpPr><p:nvPr/></p:nvSpPr>'
+            f'<p:spPr>{xfrm}{fb_fill}</p:spPr>'
+            f'<p:txBody><a:bodyPr/><a:lstStyle/>{fb_text}</p:txBody>'
+            f'</p:sp></mc:Fallback></mc:AlternateContent>'
+        )
+        ac = etree.fromstring(xml)
+        ac.find(f".//{{{A14_NS}}}m").append(omml)
+        self._add(slide, ac)
+
     # -- 全体
     def build(self, deck: Deck):
         meta = deck.meta
+        self.math_mode = math_mode(meta.get("math")) or "image"
+        if meta.get("math") and not math_mode(meta.get("math")):
+            self.warnings.append(f"math: {meta.get('math')} は使えません（image か powerpoint）。画像にします")
         if meta.get("title") and str(meta.get("cover", "true")).lower() not in ("false", "no", "0"):
             self.cover(meta)
         for sl in deck.slides:
@@ -1088,24 +1229,27 @@ def _placeholder_png(src: str) -> bytes:
     return buf.getvalue()
 
 
-def build_presentation(markdown: str, template=None, images=None, base_dir=".", placeholders=False):
-    """Markdown から Presentation を組み立てる（保存はしない）。"""
+def build_presentation(markdown: str, template=None, images=None, base_dir=".", placeholders=False, math=None):
+    """Markdown から Presentation を組み立てる（保存はしない）。
+
+    math: 数式ブロックの画像 {TeX: {"png": bytes, "w": 幅(em), "h": 高さ(em)}}（Web 画面が用意する）
+    """
     deck = parse(markdown)
-    b = Builder(template, images, base_dir, placeholders)
+    b = Builder(template, images, base_dir, placeholders, math)
     return b.build(deck), b.warnings
 
 
-def convert(markdown: str, template=None, images=None, base_dir=".") -> tuple[bytes, list]:
-    prs, warnings = build_presentation(markdown, template, images, base_dir)
+def convert(markdown: str, template=None, images=None, base_dir=".", math=None) -> tuple[bytes, list]:
+    prs, warnings = build_presentation(markdown, template, images, base_dir, math=math)
     out = io.BytesIO()
     prs.save(out)
     return out.getvalue(), warnings
 
 
-def preview(markdown: str, template=None, images=None, base_dir=".") -> dict:
+def preview(markdown: str, template=None, images=None, base_dir=".", math=None) -> dict:
     """プレビュー用の図形情報（md2pptx.preview.describe の形）と警告を返す。"""
     from .preview import describe
-    prs, warnings = build_presentation(markdown, template, images, base_dir, placeholders=True)
+    prs, warnings = build_presentation(markdown, template, images, base_dir, placeholders=True, math=math)
     data = describe(prs)
     data["warnings"] = warnings
     return data

@@ -91,6 +91,40 @@ Markdown の空行は区切りとして扱うだけで、スライドには空�
 表のセルは折り返さないよう、列幅を文字数に合わせて決めます。
 本文の幅に収まらないときは文字を 12pt まで縮め、それでも入らなければセル内で折り返します。
 
+### 数式
+
+TeX（LaTeX）の書き方で数式を書けます。
+
+````markdown
+本文の中では $\theta$ や $x_i^2$、$\frac{a}{b}$ のように $ で囲みます。
+
+$$
+\mathcal{L}(\theta) = -\frac{1}{N}\sum_{i=1}^{N} \log p_\theta(y_i \mid x_i)
+$$
+
+$$ E = mc^2 $${powerpoint}      ← この式だけ PowerPoint の数式にする
+
+```math
+A = \begin{pmatrix} a & b \\ c & d \end{pmatrix}
+```
+````
+
+- **数式ブロック**（`$$ ... $$` か ```` ```math ````）は、本文の流れの中に中央揃えで入ります
+- 入れ方は 2 通りから選べます
+  - **画像**（既定）: ブラウザの中の [MathJax](https://www.mathjax.org/) で描いた画像。LaTeX の数式がほぼそのまま使え、
+    どのソフトで開いても同じ見た目になります。PowerPoint 上で式は編集できません
+  - **PowerPoint の数式**: PowerPoint で編集できる数式オブジェクト。分数・根号・添字・ギリシャ文字・記号・
+    `\sum` `\int` などの大型演算子・`\sin` `\lim` などの関数・`\left( \right)`・行列（`pmatrix` など）・
+    `cases`・複数行（`aligned` など。`&` の揃え位置は使わず中央揃え）・`\hat` `\vec` `\bar`・`\overline`・
+    `\mathbf` `\mathrm` `\mathbb`・`\text` に対応。PowerPoint 以外（Keynote など）では、代わりに付けた画像が表示されます
+- 文書全体の既定は表紙の設定で `math: image` か `math: powerpoint`。式ごとに、閉じる `$$` の後ろ
+  （または ```` ```math powerpoint ````）に `{image}` / `{powerpoint}` を書くと、その式だけ変えられます
+- PowerPoint の数式にできない書き方は、自動で画像にします（注意を表示）
+- **文中の `$...$`** は、上付き・下付き・ギリシャ文字・記号を使った普通の文字として入ります（分数は a/b、根号は √ など）。
+  `$` そのものを書きたいときは `\$`
+- 書き方に誤りがあると、画面の右に理由を表示します
+- コマンドライン版では数式を画像にできません（画像の数式は TeX のまま載り、PowerPoint の数式には代わりの画像が付きません）
+
 ### 画像の大きさ
 
 画像は文章・表・コードの下に置き、残りの空きいっぱいの大きさにします（説明文があれば画像の下に入ります）。
@@ -151,10 +185,11 @@ today: 2026-12-04       # 赤線の位置（省略すると表紙の date、そ�
 md2pptx/parser.py      Markdown → スライド構造
 md2pptx/builder.py     スライド構造 → .pptx（テンプレートの部品を複製）
 md2pptx/preview.py     生成した .pptx から、プレビュー用の図形情報を取り出す
+md2pptx/texmath.py     TeX の数式 → PowerPoint の数式（OMML）・文中用の文字
 cli.py                 コマンドライン版
 app.py                 手元でサイトを動かすサーバ
 templates/public.pptx  公開用テンプレート（個人情報・研究内容を除いたもの）
-docs/                  GitHub Pages のサイト（Pyodide を同梱）
+docs/                  GitHub Pages のサイト（Pyodide・MathJax を同梱）
 tools/make_public_template.py  元のテンプレートから公開用テンプレートを作る
 tools/build_site.py    docs/ に変換プログラム・テンプレート・サンプルをコピー
 ```
@@ -165,3 +200,5 @@ tools/build_site.py    docs/ に変換プログラム・テンプレート・サ
 
 `docs/pyodide/` は Pyodide（MPL-2.0）、`docs/wheels/` は python-pptx（MIT）と XlsxWriter（BSD）の配布物です。
 詳しくは `docs/pyodide/NOTICE.txt` を参照してください。
+`docs/mathjax/` は MathJax 3.2.2（Apache-2.0、`docs/mathjax/LICENSE`）の配布物から、必要な部品
+（startup・core・input/tex-full・output/svg とその字形）だけを取り出したものです。

@@ -3,7 +3,7 @@
 // 入力した Markdown や画像はどこにも送信されない。
 import { loadPyodide } from "./pyodide/pyodide.mjs";
 
-const PY_FILES = ["__init__.py", "parser.py", "builder.py", "preview.py"];
+const PY_FILES = ["__init__.py", "parser.py", "builder.py", "preview.py", "texmath.py"];
 const WHEELS = ["wheels/python_pptx-1.0.2-py3-none-any.whl", "wheels/xlsxwriter-3.3.5-py3-none-any.whl"];
 
 async function fetchBytes(url) {
@@ -27,27 +27,33 @@ const ready = (async () => {
   await py.runPythonAsync(`
 import sys, io, json
 sys.path.insert(0, "/home/pyodide")
-from md2pptx import convert, outline, parse, preview
+from md2pptx import convert, outline, parse, preview, math_list
 
-def _inputs(images, template):
+def _inputs(images, template, math_png, math_size):
     imgs = {k: bytes(v) for k, v in images.to_py().items()}   # JS の Map<string, Uint8Array> → dict
     # JS の null は JsNull になるので、バイト列を持つかどうかで判定する
     tpl = io.BytesIO(template.to_bytes()) if hasattr(template, "to_bytes") else "/home/pyodide/template.pptx"
-    return imgs, tpl
+    # 数式ブロックの画像（画面側の MathJax が描いたもの）
+    sizes = json.loads(math_size)
+    math = {k: {"png": bytes(v), "w": sizes[k][0], "h": sizes[k][1]} for k, v in math_png.to_py().items() if k in sizes}
+    return imgs, tpl, math
 
-def _preview(md, images, template):
-    imgs, tpl = _inputs(images, template)
-    return json.dumps(preview(md, template=tpl, images=imgs), ensure_ascii=False)
+def _preview(md, images, template, math_png, math_size):
+    imgs, tpl, math = _inputs(images, template, math_png, math_size)
+    return json.dumps(preview(md, template=tpl, images=imgs, math=math), ensure_ascii=False)
 
-def _convert(md, images, template):
-    imgs, tpl = _inputs(images, template)
-    data, warnings = convert(md, template=tpl, images=imgs)
+def _convert(md, images, template, math_png, math_size):
+    imgs, tpl, math = _inputs(images, template, math_png, math_size)
+    data, warnings = convert(md, template=tpl, images=imgs, math=math)
     meta = parse(md).meta
     return data, json.dumps({"warnings": warnings, "date": meta.get("date", ""),
                              "filename": meta.get("filename", "")}, ensure_ascii=False)
 
 def _outline(md):
     return json.dumps(outline(md), ensure_ascii=False)
+
+def _math_list(md):
+    return json.dumps(math_list(md), ensure_ascii=False)
 `);
   post({ type: "status", text: "" });
   return py;
@@ -59,6 +65,17 @@ function post(msg, transfer) {
   self.postMessage(msg, transfer || []);
 }
 
+// 数式ブロックの画像: { TeX: { png: ArrayBuffer, w: 幅(em), h: 高さ(em) } } → (Map, JSON)
+function mathArgs(math) {
+  const png = new Map();
+  const size = {};
+  for (const [tex, m] of Object.entries(math || {})) {
+    png.set(tex, new Uint8Array(m.png));
+    size[tex] = [m.w, m.h];
+  }
+  return [png, JSON.stringify(size)];
+}
+
 self.onmessage = async (ev) => {
   const { id, type } = ev.data;
   try {
@@ -66,15 +83,18 @@ self.onmessage = async (ev) => {
     if (type === "preview") {
       const images = new Map(Object.entries(ev.data.images).map(([k, v]) => [k, new Uint8Array(v)]));
       const tpl = ev.data.template ? new Uint8Array(ev.data.template) : undefined;
-      const out = py.globals.get("_preview")(ev.data.markdown, images, tpl);
+      const out = py.globals.get("_preview")(ev.data.markdown, images, tpl, ...mathArgs(ev.data.math));
       post({ id, ok: true, data: JSON.parse(out) });
+    } else if (type === "math") {
+      const out = py.globals.get("_math_list")(ev.data.markdown);
+      post({ id, ok: true, list: JSON.parse(out) });
     } else if (type === "outline") {
       const out = py.globals.get("_outline")(ev.data.markdown);
       post({ id, ok: true, slides: JSON.parse(out) });
     } else if (type === "convert") {
       const images = new Map(Object.entries(ev.data.images).map(([k, v]) => [k, new Uint8Array(v)]));
       const tpl = ev.data.template ? new Uint8Array(ev.data.template) : undefined;
-      const result = py.globals.get("_convert")(ev.data.markdown, images, tpl);
+      const result = py.globals.get("_convert")(ev.data.markdown, images, tpl, ...mathArgs(ev.data.math));
       const [bytes, infoJson] = result.toJs();   // (bytes, str) → [Uint8Array, string]
       result.destroy();
       post({ id, ok: true, bytes: bytes.buffer, info: JSON.parse(infoJson) }, [bytes.buffer]);

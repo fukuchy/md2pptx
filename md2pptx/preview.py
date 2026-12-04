@@ -187,7 +187,10 @@ def _paragraphs(txBody, chain, styles, default_size=18, scale=1.0):
                     lat = rPr.find(qn("a:latin"))
                     if lat is not None and lat.get("typeface", "").lower().startswith("consolas"):
                         font = "mono"
-                runs.append({"t": text, "sz": round(sz * scale, 2), "b": b, "i": i, "u": u, "c": color, "f": font})
+                run = {"t": text, "sz": round(sz * scale, 2), "b": b, "i": i, "u": u, "c": color, "f": font}
+                if rPr is not None and rPr.get("baseline") not in (None, "0"):
+                    run["bl"] = int(rPr.get("baseline")) / 1000  # 上付き +30、下付き −25 など（%）
+                runs.append(run)
             elif tag == "br":
                 runs.append({"br": True})
         if not runs:
@@ -294,6 +297,28 @@ def _connector(shape):
     }
 
 
+MC_NS = "http://schemas.openxmlformats.org/markup-compatibility/2006"
+
+
+def _alternate(el, slide, styles):
+    """mc:AlternateContent（PowerPoint の数式など）は、代わりの図形（Fallback）で描く。"""
+    from pptx.shapes.autoshape import Shape
+    sp = el.find(f"{{{MC_NS}}}Fallback/" + qn("p:sp"))
+    if sp is None:
+        raise ValueError("代わりの図形がありません")
+    blip = sp.find(".//" + qn("a:blip"))
+    shape = Shape(sp, slide.shapes)
+    if blip is not None:
+        part = slide.part.related_part(blip.get(qn("r:embed")))
+        return {
+            "kind": "image", "x": _in(shape.left), "y": _in(shape.top), "w": _in(shape.width),
+            "h": _in(shape.height), "mime": part.content_type,
+            "data": base64.b64encode(part.blob).decode("ascii"),
+            "alt": sp.find(".//" + qn("p:cNvPr")).get("descr", ""),
+        }
+    return _text_shape(shape, styles)
+
+
 def _picture(shape):
     img = shape.image
     return {
@@ -309,7 +334,17 @@ def describe(prs) -> dict:
     slides = []
     for slide in prs.slides:
         items = []
-        for shape in slide.shapes:
+        by_el = {id(sh._element): sh for sh in slide.shapes}
+        for el in slide.shapes._spTree.iterchildren():
+            if el.tag == f"{{{MC_NS}}}AlternateContent":
+                try:
+                    items.append(_alternate(el, slide, styles))
+                except Exception as e:  # noqa: BLE001
+                    items.append({"kind": "error", "text": f"数式: {e}"})
+                continue
+            shape = by_el.get(id(el))
+            if shape is None:
+                continue
             st = shape.shape_type
             try:
                 if st == MSO_SHAPE_TYPE.TABLE:

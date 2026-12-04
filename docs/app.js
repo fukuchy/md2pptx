@@ -59,6 +59,93 @@ md.addEventListener("input", () => {
   schedulePreview();
 });
 
+// ---- 数式ブロック（$$ ... $$）: このページの MathJax で画像にしてから変換に渡す
+const MATH_PX_PER_EM = 200; // 画像の解像度（1em あたりの px）
+const mathCache = new Map(); // TeX -> { png: Uint8Array, w, h, error }
+let mathJaxReady = null;
+
+function loadMathJax() {
+  if (!mathJaxReady) {
+    // 設定はスクリプトより先に置く。必要な部品だけ読み込む（右クリックメニューは読み込まない:
+    // 独自の <style> を足そうとして CSP に止められるため）。fontCache: local で図ごとに字形を持たせる（画像にするため）。
+    // 未定義の命令は赤字で済ませず、誤りとして知らせる（noundefined / noerrors を外す）
+    window.MathJax = {
+      loader: { load: ["input/tex-full", "output/svg"] },
+      startup: { typeset: false },
+      tex: {
+        packages: { "[-]": ["noundefined", "noerrors"] },
+        // 誤りを赤字の画像にせず、例外にして知らせる
+        formatError: (jax, err) => {
+          throw err;
+        },
+      },
+      svg: { fontCache: "local" },
+    };
+    mathJaxReady = new Promise((resolve, reject) => {
+      const s = document.createElement("script");
+      s.src = "mathjax/startup.js";
+      s.async = true;
+      s.onload = () => window.MathJax.startup.promise.then(resolve, reject);
+      s.onerror = () => reject(new Error("MathJax を読み込めませんでした"));
+      document.head.append(s);
+    });
+  }
+  return mathJaxReady;
+}
+
+async function renderMath(tex) {
+  await loadMathJax();
+  const node = await window.MathJax.tex2svgPromise(tex, { display: true });
+  const svg = node.querySelector("svg");
+  // viewBox の単位は 1/1000 em
+  const [, , vw, vh] = svg.getAttribute("viewBox").split(/[\s,]+/).map(Number);
+  const w = vw / 1000;
+  const h = vh / 1000;
+  const scale = Math.min(MATH_PX_PER_EM, 8000 / Math.max(w, h, 0.01));
+  const pw = Math.max(1, Math.ceil(w * scale));
+  const ph = Math.max(1, Math.ceil(h * scale));
+  svg.setAttribute("width", String(pw));
+  svg.setAttribute("height", String(ph));
+  svg.removeAttribute("style");
+  const xml = new XMLSerializer().serializeToString(svg);
+  const url = URL.createObjectURL(new Blob([xml], { type: "image/svg+xml" }));
+  try {
+    const img = new Image();
+    img.src = url;
+    await img.decode();
+    const canvas = document.createElement("canvas");
+    canvas.width = pw;
+    canvas.height = ph;
+    canvas.getContext("2d").drawImage(img, 0, 0, pw, ph);
+    const blob = await new Promise((r) => canvas.toBlob(r, "image/png"));
+    const png = new Uint8Array(await blob.arrayBuffer());
+    return { png, w, h, error: "" };
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+// Markdown の数式ブロックを画像にそろえる。{ TeX: {png, w, h} } と、書き方の誤りの一覧を返す
+async function ensureMath() {
+  const { list } = await call("math", { markdown: md.value });
+  const out = {};
+  const errors = [];
+  for (const tex of list) {
+    if (!mathCache.has(tex)) {
+      try {
+        mathCache.set(tex, await renderMath(tex));
+      } catch (e) {
+        mathCache.set(tex, { error: String(e.message || e) });
+      }
+    }
+    const m = mathCache.get(tex);
+    if (m.png) out[tex] = m;
+    if (m.error) errors.push(`${tex.length > 30 ? tex.slice(0, 30) + "…" : tex}（${m.error}）`);
+  }
+  for (const k of [...mathCache.keys()]) if (!list.includes(k)) mathCache.delete(k); // 使わなくなったものは捨てる
+  return { math: out, errors };
+}
+
 // ---- 変換に渡す入力（画像は Markdown で使っているものだけ）
 async function gatherInputs() {
   const used = new Set(imageRefs());
@@ -73,7 +160,15 @@ async function gatherInputs() {
   const tplFile = $("tpl").files[0];
   const template = tplFile ? await tplFile.arrayBuffer() : null;
   if (template) transfer.push(template);
-  return { payload: { markdown: md.value, images: imgs, template }, transfer };
+  const { math: rendered, errors: mathErrors } = await ensureMath();
+  const math = {};
+  for (const [tex, m] of Object.entries(rendered)) {
+    const buf = m.png.slice().buffer; // キャッシュは残し、写しを渡す
+    math[tex] = { png: buf, w: m.w, h: m.h };
+    transfer.push(buf);
+  }
+  if (mathErrors.length) showMsg("warn", "数式の書き方を確認してください: " + mathErrors.join(" / "));
+  return { payload: { markdown: md.value, images: imgs, template, math }, transfer };
 }
 
 // ---- プレビュー

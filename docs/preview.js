@@ -52,7 +52,12 @@ function renderParagraphs(box, paras, lineHeight = 1.45) {
       const s = el("span");
       s.textContent = r.t;
       if (r.t) empty = false;
-      s.style.fontSize = `${r.sz * PT}px`;
+      s.style.fontSize = `${r.sz * PT * (r.bl ? 0.67 : 1)}px`;
+      if (r.bl) {
+        // 上付き・下付き（PowerPoint と同じく、文字を小さくして上下にずらす）
+        s.style.verticalAlign = `${(r.sz * PT * r.bl) / 100}px`;
+        s.style.lineHeight = "0";
+      }
       s.style.color = hex(r.c);
       if (r.b) s.style.fontWeight = "bold";
       if (r.i) s.style.fontStyle = "italic";

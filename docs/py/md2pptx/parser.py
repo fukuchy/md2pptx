@@ -12,6 +12,18 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
+MATH_OPEN_RE = re.compile(r"^\$\$(.*)$")
+MATH_MODE_RE = re.compile(r"^(.*?)\$\$\s*(?:\{\s*(?:mode\s*=\s*)?([^}]*?)\s*\})?\s*$")
+MATH_MODES = {"image": "image", "画像": "image", "img": "image", "png": "image",
+              "powerpoint": "powerpoint", "pptx": "powerpoint", "native": "powerpoint",
+              "omml": "powerpoint", "数式": "powerpoint", "ppt": "powerpoint"}
+
+
+def math_mode(word: str | None) -> str | None:
+    """'powerpoint' / 'image' などの書き方を正規化する。わからなければ None。"""
+    return MATH_MODES.get((word or "").strip().lower())
+
+
 BR_LINE_RE = re.compile(r"^<br\s*/?>$", re.I)
 PCT_CELL = re.compile(r"^\s*(\d{1,3})\s*%\s*(?:/\s*(\d{1,3})\s*%\s*)?$")
 
@@ -187,6 +199,29 @@ def parse(md: str) -> Deck:
             i += 1
             continue
 
+        # 数式ブロック  $$ ... $$（1 行でも複数行でも）。閉じの後ろに {powerpoint} / {image}
+        m = MATH_OPEN_RE.match(stripped)
+        if m:
+            flush_para()
+            rest = m.group(1)
+            body, mode = [], None
+            while True:
+                mm = MATH_MODE_RE.match(rest)
+                if mm:
+                    body.append(mm.group(1))
+                    mode = mm.group(2)
+                    break
+                body.append(rest)
+                i += 1
+                if i >= n:
+                    break
+                rest = lines[i].strip()
+            i += 1
+            tex = "\n".join(b for b in body).strip()
+            if tex:
+                ensure().blocks.append(Block("math", body=tex, lang=mode or ""))
+            continue
+
         # コードブロック
         if stripped.startswith("```") or stripped.startswith("~~~"):
             flush_para()
@@ -198,6 +233,11 @@ def parse(md: str) -> Deck:
                 body.append(lines[i])
                 i += 1
             i += 1
+            if lang.split()[:1] in (["math"], ["latex"], ["tex"], ["数式"]):
+                tex = "\n".join(body).strip()
+                if tex:
+                    ensure().blocks.append(Block("math", body=tex, lang=" ".join(lang.split()[1:])))
+                continue
             kind = "schedule" if lang in ("schedule", "gantt", "スケジュール") else "code"
             ensure().blocks.append(Block(kind, lang=lang, body="\n".join(body)))
             continue
@@ -265,13 +305,23 @@ def parse(md: str) -> Deck:
     return Deck(meta=meta, slides=slides)
 
 
+def math_list(md: str) -> list:
+    """数式ブロックの TeX の一覧（画面側で画像にしておくもの）。重複は除く。"""
+    out = []
+    for s in parse(md).slides:
+        for b in s.blocks:
+            if b.kind == "math" and b.body not in out:
+                out.append(b.body)
+    return out
+
+
 def outline(md: str) -> list:
     """画面に出す「スライド構成」の一覧。"""
     deck = parse(md)
     out = []
     if deck.meta.get("title") and str(deck.meta.get("cover", "true")).lower() not in ("false", "no", "0"):
         out.append({"kind": "表紙", "title": deck.meta["title"]})
-    names = {"text": "本文", "image": "画像", "table": "表", "code": "コード", "quote": "本文"}
+    names = {"text": "本文", "image": "画像", "table": "表", "code": "コード", "quote": "本文", "math": "数式"}
     for s in deck.slides:
         if not s.title and not s.blocks:
             continue
