@@ -239,6 +239,29 @@ BORDER_W = 12700        # 1pt
 BORDER_COLOR = "000000"
 
 
+TABLE_LINE = 1.2  # 表の文字 1 行の高さ（文字サイズの倍率）。preview.js の表と同じ値
+
+
+def _row_min_height(tr) -> float:
+    """行 tr の文字が収まる最小の高さ（インチ）。PowerPoint はこれより低い行を自動で広げる。"""
+    need = 0.0
+    for tc in tr.findall(qn("a:tc")):
+        if tc.get("vMerge") or int(tc.get("rowSpan", "1")) > 1:
+            continue
+        tcPr = tc.find(qn("a:tcPr"))
+        mar = 0.0
+        for k in ("marT", "marB"):
+            v = tcPr.get(k) if tcPr is not None else None
+            mar += int(v if v is not None else 45720) / EMU
+        text_h = 0.0
+        for p in tc.iter(qn("a:p")):
+            sizes = [int(e.get("sz")) / 100 for e in p if e.get("sz")]
+            sizes += [int(e.get("sz")) / 100 for r in p for e in r if e.tag == qn("a:rPr") and e.get("sz")]
+            text_h += max(sizes or [18]) * TABLE_LINE / 72
+        need = max(need, text_h + mar)
+    return need
+
+
 def add_borders(frame):
     """表の全セルに枠線を明示的に書く。
 
@@ -628,6 +651,10 @@ class Builder:
                   " / ".join(table.header[c] for c in rest) if rest else "備考"]
         for tc, lab in zip(hcells, labels):
             set_text(tc.find(qn("a:txBody")), [{"text": lab}])
+        # テンプレートの見出し行は文字（20pt）に対して低く、PowerPoint が自動で広げてしまう。
+        # 広がった後の高さを最初から指定して、バーの位置と行の境目を一致させる
+        header_h = max(header_h, _row_min_height(h))
+        h.set("h", str(emu(header_h)))
         tbl.append(h)
 
         for row in tasks:

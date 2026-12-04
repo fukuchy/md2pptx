@@ -132,11 +132,17 @@ function renderTable(item) {
       td.style.background = hex(cell.fill);
       td.style.verticalAlign = { t: "top", ctr: "middle", b: "bottom" }[cell.anchor] || "top";
       const [l, t, r, b] = cell.mar;
-      td.style.padding = `${t * PX}px ${r * PX}px ${b * PX}px ${l * PX}px`;
+      const bw = {};
       for (const [side, name] of [["l", "Left"], ["r", "Right"], ["t", "Top"], ["b", "Bottom"]]) {
         const bd = cell.borders[side];
-        td.style[`border${name}`] = bd ? `${Math.max(1, bd.w * PT)}px solid ${hex(bd.c)}` : "none";
+        bw[side] = bd ? Math.max(1, bd.w * PT) : 0;
+        td.style[`border${name}`] = bd ? `${bw[side]}px solid ${hex(bd.c)}` : "none";
       }
+      // ブラウザは罫線の半分を行の高さに足すが、PowerPoint は足さない。
+      // その分を余白から引いて、行の高さ（＝進捗バーとの位置関係）を PowerPoint に合わせる
+      const pt = Math.max(0, t * PX - bw.t / 2);
+      const pb = Math.max(0, b * PX - bw.b / 2);
+      td.style.padding = `${pt}px ${r * PX}px ${pb}px ${l * PX}px`;
       renderParagraphs(td, cell.paras, 1.2);
       tr.append(td);
     }
