@@ -1,0 +1,219 @@
+// 画面の操作。変換そのものは worker.js（ブラウザ内の Python）が行う。
+const $ = (id) => document.getElementById(id);
+const md = $("md");
+const images = new Map(); // ファイル名 -> File
+const KEY = "md2pptx.markdown";
+
+// ---- Worker とのやり取り
+const worker = new Worker(new URL("./worker.js", import.meta.url), { type: "module" });
+const pending = new Map();
+let seq = 0;
+let ready = false;
+
+worker.onmessage = (ev) => {
+  const m = ev.data;
+  if (m.type === "status") {
+    $("status").textContent = m.text;
+    if (!m.text) {
+      ready = true;
+      $("go").disabled = false;
+      refreshOutline();
+    }
+    return;
+  }
+  if (m.type === "fatal") {
+    $("status").textContent = "読み込みに失敗しました。ページを再読み込みしてください。";
+    showMsg("err", m.text);
+    return;
+  }
+  const p = pending.get(m.id);
+  if (!p) return;
+  pending.delete(m.id);
+  m.ok ? p.resolve(m) : p.reject(new Error(m.error));
+};
+
+function call(type, payload, transfer) {
+  const id = ++seq;
+  return new Promise((resolve, reject) => {
+    pending.set(id, { resolve, reject });
+    worker.postMessage({ id, type, ...payload }, transfer || []);
+  });
+}
+
+function showMsg(kind, text) {
+  const msg = $("msg");
+  msg.className = "msg" + (kind ? " " + kind : "");
+  msg.textContent = text;
+}
+
+// ---- エディタ
+md.value = localStorage.getItem(KEY) || "";
+let timer;
+md.addEventListener("input", () => {
+  localStorage.setItem(KEY, md.value);
+  clearTimeout(timer);
+  timer = setTimeout(refreshOutline, 300);
+});
+
+async function refreshOutline() {
+  checkImages();
+  if (!ready) return;
+  let slides;
+  try {
+    ({ slides } = await call("outline", { markdown: md.value }));
+  } catch (e) {
+    return;
+  }
+  const ol = $("outline");
+  ol.replaceChildren();
+  if (!slides.length) {
+    const li = document.createElement("li");
+    li.className = "muted";
+    li.textContent = "スライドがありません";
+    ol.append(li);
+    return;
+  }
+  slides.forEach((s, i) => {
+    const li = document.createElement("li");
+    const no = document.createElement("span");
+    no.className = "no";
+    no.textContent = String(i + 1);
+    const t = document.createElement("span");
+    t.className = "t";
+    t.textContent = s.title;
+    const tag = document.createElement("span");
+    tag.className = "tag " + s.kind.split(" ")[0];
+    tag.textContent = s.kind;
+    li.append(no, t, tag);
+    ol.append(li);
+  });
+}
+
+function imageRefs() {
+  return [...md.value.matchAll(/!\[[^\]]*\]\(\s*<?([^)>\s]+)/g)].map((m) => m[1].split("/").pop());
+}
+
+function checkImages() {
+  const missing = imageRefs().filter((r) => !images.has(r));
+  if (missing.length) showMsg("warn", "未アップロードの画像: " + missing.join(", "));
+  else if ($("msg").classList.contains("warn")) showMsg("", "");
+}
+
+// ---- 画像
+function addImage(file) {
+  images.set(file.name, file);
+  renderImages();
+  checkImages();
+}
+
+function renderImages() {
+  const ul = $("imgs");
+  ul.replaceChildren();
+  for (const [name, file] of images) {
+    const li = document.createElement("li");
+    const img = document.createElement("img");
+    img.src = URL.createObjectURL(file);
+    img.alt = "";
+    const span = document.createElement("span");
+    span.className = "name";
+    span.textContent = name;
+    const ins = document.createElement("button");
+    ins.textContent = "挿入";
+    ins.onclick = () => insertAtCursor(`![](${name})\n`);
+    const del = document.createElement("button");
+    del.textContent = "×";
+    del.title = "取り除く";
+    del.onclick = () => {
+      images.delete(name);
+      renderImages();
+      checkImages();
+    };
+    li.append(img, span, ins, del);
+    ul.append(li);
+  }
+}
+
+function insertAtCursor(text) {
+  md.setRangeText(text, md.selectionStart, md.selectionEnd, "end");
+  md.focus();
+  md.dispatchEvent(new Event("input"));
+}
+
+const drop = $("drop");
+drop.onclick = () => $("file").click();
+$("file").onchange = (e) => {
+  [...e.target.files].forEach(addImage);
+  e.target.value = "";
+};
+drop.ondragover = (e) => {
+  e.preventDefault();
+  drop.classList.add("over");
+};
+drop.ondragleave = () => drop.classList.remove("over");
+drop.ondrop = (e) => {
+  e.preventDefault();
+  drop.classList.remove("over");
+  [...e.dataTransfer.files].filter((f) => f.type.startsWith("image/")).forEach(addImage);
+};
+md.addEventListener("drop", (e) => {
+  const files = [...e.dataTransfer.files].filter((f) => f.type.startsWith("image/"));
+  if (!files.length) return;
+  e.preventDefault();
+  files.forEach((f) => {
+    addImage(f);
+    insertAtCursor(`![](${f.name})\n`);
+  });
+});
+
+// ---- サンプル
+$("sample").onclick = async () => {
+  if (md.value.trim() && !confirm("今の内容をサンプルで置き換えますか？")) return;
+  const text = await (await fetch("sample.md")).text();
+  const blob = await (await fetch("figure.png")).blob();
+  images.set("figure.png", new File([blob], "figure.png", { type: "image/png" }));
+  md.value = text;
+  renderImages();
+  md.dispatchEvent(new Event("input"));
+};
+
+// ---- 作成
+$("go").onclick = async () => {
+  const btn = $("go");
+  btn.disabled = true;
+  btn.textContent = "作成中…";
+  try {
+    const used = new Set(imageRefs());
+    const imgs = {};
+    const transfer = [];
+    for (const [name, file] of images) {
+      if (!used.has(name)) continue;
+      const buf = await file.arrayBuffer();
+      imgs[name] = buf;
+      transfer.push(buf);
+    }
+    const tplFile = $("tpl").files[0];
+    const template = tplFile ? await tplFile.arrayBuffer() : null;
+    if (template) transfer.push(template);
+    const res = await call("convert", { markdown: md.value, images: imgs, template }, transfer);
+    const date = res.info.date || new Date().toISOString().slice(0, 10);
+    const name = `${res.info.filename || "進捗報告"}_${date}.pptx`.replace(/[\\/:*?"<>|]/g, "_");
+    const blob = new Blob([res.bytes], {
+      type: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = name;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+    const w = res.info.warnings;
+    if (w.length) showMsg("warn", "作成しました（注意: " + w.join(" / ") + "）");
+    else showMsg("", `「${name}」を作成しました`);
+  } catch (e) {
+    showMsg("err", "失敗しました: " + e.message);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "PowerPoint を作成";
+  }
+};
+
+checkImages();

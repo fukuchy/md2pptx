@@ -1,0 +1,72 @@
+// ブラウザの中だけで変換する Web Worker。
+// Pyodide（WebAssembly 版 Python）をこのサイト自身から読み込み、md2pptx を実行する。
+// 入力した Markdown や画像はどこにも送信されない。
+import { loadPyodide } from "./pyodide/pyodide.mjs";
+
+const PY_FILES = ["__init__.py", "parser.py", "builder.py"];
+const WHEELS = ["wheels/python_pptx-1.0.2-py3-none-any.whl", "wheels/xlsxwriter-3.3.5-py3-none-any.whl"];
+
+async function fetchBytes(url) {
+  const res = await fetch(url, { cache: "no-cache" });
+  if (!res.ok) throw new Error(`${url} を読み込めませんでした (${res.status})`);
+  return new Uint8Array(await res.arrayBuffer());
+}
+
+const ready = (async () => {
+  post({ type: "status", text: "Python を準備しています…（初回のみ数秒かかります）" });
+  const py = await loadPyodide({ indexURL: new URL("./pyodide/", import.meta.url).href });
+  await py.loadPackage(["lxml", "pillow", "typing-extensions"]);
+  for (const w of WHEELS) {
+    py.unpackArchive(await fetchBytes(w), "wheel");
+  }
+  py.FS.mkdirTree("/home/pyodide/md2pptx");
+  for (const f of PY_FILES) {
+    py.FS.writeFile(`/home/pyodide/md2pptx/${f}`, await fetchBytes(`py/md2pptx/${f}`));
+  }
+  py.FS.writeFile("/home/pyodide/template.pptx", await fetchBytes("template.pptx"));
+  await py.runPythonAsync(`
+import sys, io, json
+sys.path.insert(0, "/home/pyodide")
+from md2pptx import convert, outline, parse
+
+def _convert(md, images, template):
+    imgs = {k: bytes(v) for k, v in images.to_py().items()}   # JS の Map<string, Uint8Array> → dict
+    # JS の null は JsNull になるので、バイト列を持つかどうかで判定する
+    tpl = io.BytesIO(template.to_bytes()) if hasattr(template, "to_bytes") else "/home/pyodide/template.pptx"
+    data, warnings = convert(md, template=tpl, images=imgs)
+    meta = parse(md).meta
+    return data, json.dumps({"warnings": warnings, "date": meta.get("date", ""),
+                             "filename": meta.get("filename", "")}, ensure_ascii=False)
+
+def _outline(md):
+    return json.dumps(outline(md), ensure_ascii=False)
+`);
+  post({ type: "status", text: "" });
+  return py;
+})();
+
+ready.catch((e) => post({ type: "fatal", text: String(e) }));
+
+function post(msg, transfer) {
+  self.postMessage(msg, transfer || []);
+}
+
+self.onmessage = async (ev) => {
+  const { id, type } = ev.data;
+  try {
+    const py = await ready;
+    if (type === "outline") {
+      const out = py.globals.get("_outline")(ev.data.markdown);
+      post({ id, ok: true, slides: JSON.parse(out) });
+    } else if (type === "convert") {
+      const images = new Map(Object.entries(ev.data.images).map(([k, v]) => [k, new Uint8Array(v)]));
+      const tpl = ev.data.template ? new Uint8Array(ev.data.template) : undefined;
+      const result = py.globals.get("_convert")(ev.data.markdown, images, tpl);
+      const [bytes, infoJson] = result.toJs();   // (bytes, str) → [Uint8Array, string]
+      result.destroy();
+      post({ id, ok: true, bytes: bytes.buffer, info: JSON.parse(infoJson) }, [bytes.buffer]);
+    }
+  } catch (e) {
+    post({ id, ok: false, error: String(e && e.message ? e.message : e).split("\n").slice(-3).join("\n") });
+  }
+};

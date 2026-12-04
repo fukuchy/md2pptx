@@ -1,0 +1,15 @@
+# 開発環境
+.venv/
+__pycache__/
+*.pyc
+.claude/
+.DS_Store
+
+# 非公開（研究内容・個人名を含む）
+private/
+templates/default.pptx
+
+# 生成物（公開用テンプレートとサイト用のコピーは除く）
+*.pptx
+!templates/public.pptx
+!docs/template.pptx

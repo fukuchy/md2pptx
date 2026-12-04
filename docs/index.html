@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; connect-src 'self'; img-src 'self' blob: data:; style-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<title>Markdown → 進捗報告 PowerPoint</title>
+<link rel="stylesheet" href="style.css">
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<header>
+  <h1>Markdown → 進捗報告 PowerPoint</h1>
+  <span class="status" id="status"></span>
+  <span class="spacer"></span>
+  <button id="sample">サンプルを読み込む</button>
+  <button id="go" class="primary" disabled>PowerPoint を作成</button>
+</header>
+<main>
+  <section class="editor">
+    <textarea id="md" spellcheck="false" placeholder="ここに Markdown を書きます。&#10;右の「書き方」を参照してください。"></textarea>
+  </section>
+  <aside>
+    <div class="card">
+      <h2>スライド構成</h2>
+      <ol class="outline" id="outline"><li class="muted">Markdown を入力すると表示されます</li></ol>
+      <div id="msg" class="msg"></div>
+    </div>
+    <div class="card">
+      <h2>画像</h2>
+      <div class="drop" id="drop">画像をドロップ／クリックして追加<input id="file" type="file" accept="image/*" multiple hidden></div>
+      <ul class="imgs" id="imgs"></ul>
+      <p class="muted">Markdown では <code>![説明](ファイル名.png)</code> と書きます。「挿入」でカーソル位置に入ります。</p>
+    </div>
+    <div class="card">
+      <h2>テンプレート</h2>
+      <div class="row"><input type="file" id="tpl" accept=".pptx"></div>
+      <p class="muted">省略すると、組み込みの進捗報告テンプレートを使います。</p>
+    </div>
+    <div class="card">
+      <details>
+        <summary>書き方</summary>
+<pre>---
+title: 定期ミーティング
+date: 2026-12-04     ← 令和表記に変換
+---
+
+# スライドのタイトル   (# か ## で 1 枚)
+- 箇条書き
+  - 2 段目
+**太字**、`コード`
+
+# 直近の進捗
+&gt; 枠に入れるひとこと（省略可）
+| タスク | 進捗度 | 備考 |
+|---|---|---|
+| 実装 | 45% / 90% | 青 / 緑 のバー |
+
+# 長期スケジュール
+```schedule
+start: 2026-09
+end: 2027-01
+today: 2026-12-04   ← 赤線
+学習: 10/1 - 11/25  ← 矢印
+提出: 1/18          ← ▲
+```
+
+![図の説明](graph.png)
+&lt;!-- スピーカーノート --&gt;</pre>
+      </details>
+    </div>
+    <p class="notice">変換はすべてこのブラウザの中で行います。入力した文章・画像・テンプレートはどこにも送信されません（入力中の文章だけ、このブラウザに自動保存されます）。</p>
+  </aside>
+</main>
+</body>
+</html>

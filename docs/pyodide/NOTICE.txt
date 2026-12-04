@@ -1,0 +1,5 @@
+このフォルダのファイルは Pyodide 314.0.8 の配布物を改変せずに置いたものです。
+  https://pyodide.org/  (Mozilla Public License 2.0)
+  ソース: https://github.com/pyodide/pyodide
+lxml / Pillow / typing_extensions のホイールも Pyodide の配布物です（各ライセンスはホイール内に同梱）。
+../wheels/ の python-pptx (MIT) と XlsxWriter (BSD-2-Clause) は PyPI の配布物です。
