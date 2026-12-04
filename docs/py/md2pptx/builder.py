@@ -502,7 +502,7 @@ class Builder:
     def add_text(self, slide, items, x, y, w, h, base=24):
         size, used = self._fit_text(items, w, h, base)
         body = self._add(slide, self.parts.get("body"))
-        set_xfrm(body, x, y, w, h)
+        set_xfrm(body, x, y, w, min(h, used))  # 下に画像などを置くので、枠は文字の高さに合わせる
         paras = self._text_paragraphs(items)
         for p, it in zip(paras, items):
             p["size"] = max(size - 2 * it.level, 12)
@@ -562,12 +562,14 @@ class Builder:
             im = Image.open(io.BytesIO(data))
             iw, ih = im.size
             cap_h = 0.4 if b.alt else 0.0
-            scale = min(cw / iw, (ch - cap_h) / ih)
+            # 自動の大きさ = 割り当てられた枠いっぱい。指定があればそこから変える（枠は超えない）
+            fit = min(cw / iw, (ch - cap_h) / ih)
+            scale = min(fit, self._image_scale(b, iw, ih, fit, w, h))
             pw, ph = iw * scale, ih * scale
             cx = x + (k % cols) * (cw + gap)
             cy = y + (k // cols) * (ch + gap)
             px = cx + (cw - pw) / 2
-            py = cy + (ch - cap_h - ph) / 2
+            py = cy  # 上に詰める（本文のすぐ下に置く）
             pic = slide.shapes.add_picture(io.BytesIO(data), emu(px), emu(py), emu(pw), emu(ph))
             pic.name = b.alt or os.path.basename(b.src)
             pic._element.nvPicPr.cNvPr.set("descr", b.alt or "")
@@ -575,6 +577,33 @@ class Builder:
                 cap = self._add(slide, self.parts.get("pct_label"))
                 set_xfrm(cap, cx, py + ph + 0.02, cw, 0.4)
                 set_text(cap, [{"text": b.alt, "align": "ctr", "size": 14}], color="595959")
+
+    def _image_scale(self, b, iw, ih, fit, w, h):
+        """{scale=0.5} {width=50%} {width=6in} {height=8cm} などの指定から、画像の倍率を決める。
+
+        scale: 自動の大きさに対する倍率（0.5 / 50%）。width・height: in / cm / mm / px、
+        または本文エリアに対する %。単位を省くとインチ。両方あれば小さい方に合わせる。
+        """
+        name = os.path.basename(b.src)
+        cands = []
+        for key, val in b.opts.items():
+            m = re.fullmatch(r"(\d+(?:\.\d+)?)\s*(%|in|cm|mm|px)?", val.lower())
+            if key not in ("scale", "width", "height") or not m or float(m.group(1)) <= 0:
+                self.warnings.append(f"画像 {name} の指定 {key}={val} は使えません（scale / width / height）")
+                continue
+            num, unit = float(m.group(1)), m.group(2) or ""
+            if key == "scale":
+                cands.append(fit * (num / 100 if unit == "%" else num))
+                continue
+            base = w if key == "width" else h
+            inch = {"%": base * num / 100, "cm": num / 2.54, "mm": num / 25.4, "px": num / 96}.get(unit, num)
+            cands.append(inch / (iw if key == "width" else ih))
+        if not cands:
+            return fit
+        want = min(cands)
+        if want > fit * 1.001:
+            self.warnings.append(f"画像 {name} は指定の大きさだと入らないので、入る大きさまで縮めました")
+        return want
 
     # -- 一般の表
     def add_table(self, slide, block, x, y, w, max_h):
@@ -1000,27 +1029,22 @@ class Builder:
             else:
                 items += b.items
 
-        if images and items and not others:
-            # 左に文章、右に画像
-            tw = w * 0.42
-            self.add_text(s, items, x, y, tw, bottom - y)
-            self.add_images(s, images, x + tw + 0.3, y, w - tw - 0.3, bottom - y)
-        else:
-            cur = y
-            remaining_blocks = len(others) + (1 if images else 0)
-            if items:
-                max_h = (bottom - cur) if not remaining_blocks else (bottom - cur) * 0.45
-                used = self.add_text(s, items, x, cur, w, max_h)
-                cur += min(used, max_h) + 0.15
-            for b in others:
-                avail = bottom - cur
-                if b.kind == "table":
-                    used = self.add_table(s, b, x + 0.2, cur, w - 0.4, avail if not images else avail * 0.5)
-                else:
-                    used = self.add_code(s, b.body, x, cur, w, avail if not images else avail * 0.5)
-                cur += used + 0.25
-            if images:
-                self.add_images(s, images, x, cur, w, max(1.0, bottom - cur))
+        # 文章・表・コードを上から並べ、画像はその下に置く
+        cur = y
+        remaining_blocks = len(others) + (1 if images else 0)
+        if items:
+            max_h = (bottom - cur) if not remaining_blocks else (bottom - cur) * 0.45
+            used = self.add_text(s, items, x, cur, w, max_h)
+            cur += min(used, max_h) + 0.15
+        for b in others:
+            avail = bottom - cur
+            if b.kind == "table":
+                used = self.add_table(s, b, x + 0.2, cur, w - 0.4, avail if not images else avail * 0.5)
+            else:
+                used = self.add_code(s, b.body, x, cur, w, avail if not images else avail * 0.5)
+            cur += used + 0.25
+        if images:
+            self.add_images(s, images, x, cur, w, max(1.0, bottom - cur))
         self._finish(s, slide_md.notes)
 
     # -- 全体

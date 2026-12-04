@@ -32,6 +32,7 @@ class Block:
     rows: list = field(default_factory=list)    # table
     alt: str = ""           # image
     src: str = ""           # image
+    opts: dict = field(default_factory=dict)    # image: {scale=0.5 width=50%} などの指定
     lang: str = ""          # code
     body: str = ""          # code / quote / schedule
 
@@ -106,7 +107,17 @@ def _parse_front_matter(lines):
 
 
 LIST_RE = re.compile(r"^(\s*)([-*+]|\d+[.)])\s+(.*)$")
-IMG_RE = re.compile(r"^\s*!\[([^\]]*)\]\(\s*<?([^)>\s]+)>?(?:\s+\"[^\"]*\")?\s*\)\s*$")
+IMG_RE = re.compile(r"^\s*!\[([^\]]*)\]\(\s*<?([^)>\s]+)>?(?:\s+\"[^\"]*\")?\s*\)\s*(?:\{([^}]*)\})?\s*$")
+
+
+def parse_image_opts(text: str) -> dict:
+    """'scale=0.5 width=50%' -> {"scale": "0.5", "width": "50%"}（区切りは空白かカンマ）"""
+    opts = {}
+    for part in re.split(r"[\s,]+", (text or "").strip()):
+        if "=" in part:
+            k, v = part.split("=", 1)
+            opts[k.strip().lower()] = v.strip().strip('"').strip("'")
+    return opts
 HEAD_RE = re.compile(r"^(#{1,2})\s+(.*?)\s*#*\s*$")
 
 
@@ -209,7 +220,8 @@ def parse(md: str) -> Deck:
         m = IMG_RE.match(line)
         if m:
             flush_para()
-            ensure().blocks.append(Block("image", alt=m.group(1), src=m.group(2)))
+            ensure().blocks.append(Block("image", alt=m.group(1), src=m.group(2),
+                                         opts=parse_image_opts(m.group(3))))
             i += 1
             continue
 
