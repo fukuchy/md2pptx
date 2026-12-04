@@ -54,6 +54,21 @@ def wrapped_lines(text: str, pt: float, width_in: float) -> int:
     return max(1, -(-int(text_width_in(text, pt) * 100) // int(width_in * 100)))
 
 
+CELL_PAD = 0.2 + 0.12  # セルの左右余白（0.1in ずつ）＋ 見積もり誤差のゆとり
+TEXT_SLACK = 1.08      # 文字幅の見積もりに掛けるゆとり（太字・フォント差）
+MIN_FONT_TABLE = 12    # 表の文字をここまで縮めても収まらなければ、折り返しを許す
+
+
+def cell_width(text: str, pt: float) -> float:
+    """セルの文字を折り返さずに入れるのに必要な列幅（インチ）。<br> の行ごとに測る。"""
+    lines = plain(text).split("\n")
+    return max(text_width_in(ln, pt) for ln in lines) * TEXT_SLACK + CELL_PAD
+
+
+def cell_lines(text: str, pt: float, width_in: float) -> int:
+    return sum(wrapped_lines(ln, pt, width_in - CELL_PAD) for ln in plain(text).split("\n"))
+
+
 # ---------------------------------------------------------------- インライン書式
 INLINE_RE = re.compile(r"(\*\*(.+?)\*\*|__(.+?)__|`([^`]+)`|\*(?!\s)(.+?)\*|\[([^\]]+)\]\(([^)]+)\))")
 
@@ -272,6 +287,24 @@ def _row_min_height(tr) -> float:
             text_h += max(sizes or [18]) * TABLE_LINE / 72
         need = max(need, text_h + mar)
     return need
+
+
+def _progress_widths(grid, total, need_name, need_remark, min_prog):
+    """進捗表の列幅 [タスク, 進捗度, 備考]。文字が折り返さない配分がなければ None。
+
+    足りている列はテンプレートの幅のまま。足りない列は進捗度の列（min_prog まで）や
+    余裕のある列から幅を借りる。余った幅は備考の列に回す。
+    """
+    g0, g1, g2 = grid
+    if total >= sum(grid) - 1e-6 and need_name <= g0 and need_remark <= g2:
+        extra = total - sum(grid)
+        return [g0 + extra, g1, g2] if extra > 1e-6 else list(grid)
+    name_w = max(need_name, min(g0, total - need_remark - min_prog))
+    prog_w = max(min_prog, min(g1, total - name_w - need_remark))
+    rem_w = total - name_w - prog_w
+    if rem_w < need_remark - 1e-6:
+        return None
+    return [name_w, prog_w, rem_w]
 
 
 def add_borders(frame):
@@ -551,14 +584,25 @@ class Builder:
         head_tr, data_tr = trs[0], trs[1]
         ncol = len(block.header)
         nrow = len(block.rows) + 1
-        size = 20
-        widths = self._col_widths(block, w, size)
-        while size > 12:
-            widths = self._col_widths(block, w, size)
-            hgt = self._table_height(block, widths, size)
-            if hgt <= max_h:
+        # 折り返さずに収まる最大の文字サイズを選ぶ。どうしても無理なら折り返しを許す
+        choice = None
+        for size in (20, 18, 16, 14, 12):
+            widths, fits = self._col_widths(block, w, size)
+            if self._table_height(block, widths, size) > max_h:
+                continue
+            if fits:
+                choice = (size, widths)
                 break
-            size -= 2
+            if choice is None:
+                choice = (size, widths)
+        if choice is None:
+            size = 12
+            widths, fits = self._col_widths(block, w, size)
+        else:
+            size, widths = choice
+            fits = self._col_widths(block, w, size)[1]
+        if not fits:
+            self.warnings.append("表の文字が多いため、セル内で折り返しています")
         grid = tbl.find(qn("a:tblGrid"))
         for gc in list(grid):
             grid.remove(gc)
@@ -599,25 +643,27 @@ class Builder:
         return self._table_height(block, widths, size)
 
     def _col_widths(self, block, w, size):
+        """列幅（文字数に応じる）と、折り返さずに収まるかどうか。"""
         ncol = len(block.header)
         need = []
         for c in range(ncol):
             cells = [block.header[c]] + [r[c] for r in block.rows]
-            need.append(max(text_width_in(plain(t), size) for t in cells) + 0.25)
+            need.append(max(cell_width(t, size) for t in cells))
         total = sum(need)
         if total <= w:
-            return need if total > w * 0.6 else [n * (w * 0.6) / total for n in need]
-        # 足りないときは最小幅を確保してから比例配分
+            # 小さすぎる表は、比率を保ったまま本文幅の 6 割まで広げる
+            return (need if total > w * 0.6 else [n * (w * 0.6) / total for n in need]), True
+        # 足りないときは最小幅を確保してから比例配分（折り返しが出る）
         mn = min(1.2, w / ncol)
         widths = [max(mn, n * w / total) for n in need]
         s = sum(widths)
-        return [x * w / s for x in widths]
+        return [x * w / s for x in widths], False
 
     def _table_height(self, block, widths, size):
         lh = size * 1.2 / 72
         total = 0.0
         for cells in [block.header] + block.rows:
-            lines = max(wrapped_lines(plain(t), size, widths[c] - 0.2) for c, t in enumerate(cells))
+            lines = max(cell_lines(t, size, widths[c]) for c, t in enumerate(cells))
             total += lines * lh + 0.1
         return total
 
@@ -651,33 +697,59 @@ class Builder:
         size = 20
         while size > 9 and size * 1.2 / 72 + 0.1 > sub_h:
             size -= 1
+        row_size = size
+        labels = [table.header[name_c] if name_c is not None else "タスク", table.header[pc],
+                  " / ".join(table.header[c] for c in rest) if rest else "備考"]
+        names = [row[name_c] if name_c is not None else "" for row in tasks]
+        remarks = [" / ".join(row[c] for c in rest if row[c]) if rest else "" for row in tasks]
+
+        # 列幅: タスク名・備考が折り返さないよう、文字数に応じて広げる（進捗度の列から借りる）。
+        # 入らなければ表を左の枠の位置まで広げ、それでも無理なら文字を縮める
+        box_x = int(self.parts.get("prog_box").find(".//" + qn("a:off")).get("x")) / EMU
+        right = tx + sum(grid)
+        head_size, layout = 20, None
+        for sz in [s_ for s_ in (20, 18, 16, 14, 12, 11, 10, 9) if s_ <= row_size] or [row_size]:
+            hs = 20 if sz == row_size else min(20, sz)
+            nn = max([cell_width(labels[0], hs)] + [cell_width(t, sz) for t in names])
+            nr = max([cell_width(labels[2], hs)] + [cell_width(t, sz) for t in remarks])
+            pmin = max(2.0, cell_width(labels[1], hs))
+            for left in (tx, box_x):
+                layout = _progress_widths(grid, right - left, nn, nr, pmin)
+                if layout:
+                    tx, size, head_size = left, sz, hs
+                    break
+            if layout:
+                break
+        if layout:
+            grid = layout
+        else:
+            self.warnings.append(f"「{slide_md.title}」: 表の文字が多いため、セル内で折り返しています")
+        for gc, cw in zip(tbl.find(qn("a:tblGrid")).findall(qn("a:gridCol")), grid):
+            gc.set("w", str(emu(cw)))
         tight = size < 20
         if size < 20:
-            self.warnings.append(f"「{slide_md.title}」: タスクが多いので文字を {size}pt に縮小しました")
+            why = "タスクが多い" if size == row_size else "表の文字が多い"
+            self.warnings.append(f"「{slide_md.title}」: {why}ので文字を {size}pt に縮小しました")
 
         for tr in trs:
             tbl.remove(tr)
         # ヘッダー
         h = copy.deepcopy(head_tr)
         hcells = h.findall(qn("a:tc"))
-        labels = [table.header[name_c] if name_c is not None else "タスク", table.header[pc],
-                  " / ".join(table.header[c] for c in rest) if rest else "備考"]
         for tc, lab in zip(hcells, labels):
-            set_text(tc.find(qn("a:txBody")), [{"text": lab}])
+            set_text(tc.find(qn("a:txBody")), [{"text": lab} if head_size == 20 else {"text": lab, "size": head_size}])
         # テンプレートの見出し行は文字（20pt）に対して低く、PowerPoint が自動で広げてしまう。
         # 広がった後の高さを最初から指定して、バーの位置と行の境目を一致させる
         header_h = max(header_h, _row_min_height(h))
         h.set("h", str(emu(header_h)))
         tbl.append(h)
 
-        for row in tasks:
+        for row, name, remark in zip(tasks, names, remarks):
             a = copy.deepcopy(tr1)
             b = copy.deepcopy(tr2)
             a.set("h", str(emu(sub_h)))
             b.set("h", str(emu(sub_h)))
             ca = a.findall(qn("a:tc"))
-            name = row[name_c] if name_c is not None else ""
-            remark = " / ".join(row[c] for c in rest if row[c]) if rest else ""
             set_text(ca[0].find(qn("a:txBody")), [{"text": t, "size": size} for t in re.split(r"<br\s*/?>", name)])
             set_text(ca[1].find(qn("a:txBody")), [{"text": "", "size": size}])
             set_text(ca[2].find(qn("a:txBody")), [{"text": t, "size": size} for t in re.split(r"<br\s*/?>", remark)])
