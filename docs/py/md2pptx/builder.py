@@ -58,8 +58,20 @@ def wrapped_lines(text: str, pt: float, width_in: float) -> int:
 INLINE_RE = re.compile(r"(\*\*(.+?)\*\*|__(.+?)__|`([^`]+)`|\*(?!\s)(.+?)\*|\[([^\]]+)\]\(([^)]+)\))")
 
 
+BR_RE = re.compile(r"\s*<br\s*/?>\s*", re.I)
+
+
 def inline_runs(text: str):
-    """'**太字** と `code`' -> [(text, {"b":True}), ...]"""
+    """'**太字** と `code`' -> [(text, {"b":True}), ...]。<br> は ("\\n", {})（段落内の改行）になる"""
+    runs = []
+    for k, seg in enumerate(BR_RE.split(text)):
+        if k:
+            runs.append(("\n", {}))
+        runs += _inline_segment(seg)
+    return runs or [("", {})]
+
+
+def _inline_segment(text: str):
     runs = []
     pos = 0
     for m in INLINE_RE.finditer(text):
@@ -76,7 +88,7 @@ def inline_runs(text: str):
         pos = m.end()
     if pos < len(text):
         runs.append((text[pos:], {}))
-    return runs or [("", {})]
+    return runs
 
 
 def plain(text: str) -> str:
@@ -446,7 +458,8 @@ class Builder:
             for it in items:
                 sz = max(size - 2 * it.level, 12)
                 indent = 0.0 if it.kind == "para" else 0.375 + 0.5 * it.level
-                lines = wrapped_lines(plain(it.text), sz, width - 0.2 - indent)
+                lines = sum(wrapped_lines(seg, sz, width - 0.2 - indent)
+                            for seg in plain(it.text).split("\n"))
                 total += lines * sz * 1.2 / 72 + 0.08
             if total + 0.15 <= height:
                 return size, total + 0.15

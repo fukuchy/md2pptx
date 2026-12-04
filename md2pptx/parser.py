@@ -12,6 +12,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
+BR_LINE_RE = re.compile(r"^<br\s*/?>$", re.I)
 PCT_CELL = re.compile(r"^\s*(\d{1,3})\s*%\s*(?:/\s*(\d{1,3})\s*%\s*)?$")
 
 
@@ -165,6 +166,13 @@ def parse(md: str) -> Deck:
             flush_para()
             cur = Slide(title=m.group(2).strip())
             slides.append(cur)
+            i += 1
+            continue
+
+        # <br> だけの行 = 空行（何も書かれていない段落）
+        if BR_LINE_RE.match(stripped):
+            flush_para()
+            text_block().items.append(TextItem("", 0, "para"))
             i += 1
             continue
 
