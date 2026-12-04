@@ -349,13 +349,14 @@ def parse_date(s: str, default_year=None):
 
 # ---------------------------------------------------------------- 本体
 class Builder:
-    def __init__(self, template=None, images=None, base_dir="."):
+    def __init__(self, template=None, images=None, base_dir=".", placeholders=False):
         self.prs = Presentation(template or DEFAULT_TEMPLATE)
         self.parts = Parts(self.prs)
         self.n_orig = len(self.prs.slides._sldIdLst)
         self.images = images or {}   # ファイル名 -> bytes（Web アップロード）
         self.base_dir = base_dir
         self.warnings = []
+        self.placeholders = placeholders   # プレビュー用: 見つからない画像の場所に枠を出す
 
     # -- スライドの土台
     def _new_slide(self, layout):
@@ -476,6 +477,10 @@ class Builder:
 
     def add_images(self, slide, blocks, x, y, w, h):
         datas = [(b, self._load_image(b.src)) for b in blocks]
+        if self.placeholders:
+            import dataclasses
+            datas = [(b, d) if d else (dataclasses.replace(b, alt=f"画像がありません: {os.path.basename(b.src)}"),
+                                       _placeholder_png(b.src)) for b, d in datas]
         datas = [(b, d) for b, d in datas if d]
         if not datas:
             return
@@ -934,10 +939,37 @@ class Builder:
                 ext.getparent().remove(ext)
 
 
-def convert(markdown: str, template=None, images=None, base_dir=".") -> tuple[bytes, list]:
+def _placeholder_png(src: str) -> bytes:
+    """プレビューで、見つからない画像の代わりに出す灰色の枠。"""
+    from PIL import ImageDraw
+    im = Image.new("RGB", (1600, 900), "#F2F2F2")
+    d = ImageDraw.Draw(im)
+    d.rectangle([4, 4, 1595, 895], outline="#B0B0B0", width=8)
+    d.line([(4, 4), (1595, 895)], fill="#D0D0D0", width=4)
+    d.line([(4, 895), (1595, 4)], fill="#D0D0D0", width=4)
+    buf = io.BytesIO()
+    im.save(buf, "PNG")
+    return buf.getvalue()
+
+
+def build_presentation(markdown: str, template=None, images=None, base_dir=".", placeholders=False):
+    """Markdown から Presentation を組み立てる（保存はしない）。"""
     deck = parse(markdown)
-    b = Builder(template, images, base_dir)
-    prs = b.build(deck)
+    b = Builder(template, images, base_dir, placeholders)
+    return b.build(deck), b.warnings
+
+
+def convert(markdown: str, template=None, images=None, base_dir=".") -> tuple[bytes, list]:
+    prs, warnings = build_presentation(markdown, template, images, base_dir)
     out = io.BytesIO()
     prs.save(out)
-    return out.getvalue(), b.warnings
+    return out.getvalue(), warnings
+
+
+def preview(markdown: str, template=None, images=None, base_dir=".") -> dict:
+    """プレビュー用の図形情報（md2pptx.preview.describe の形）と警告を返す。"""
+    from .preview import describe
+    prs, warnings = build_presentation(markdown, template, images, base_dir, placeholders=True)
+    data = describe(prs)
+    data["warnings"] = warnings
+    return data

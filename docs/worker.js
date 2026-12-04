@@ -3,7 +3,7 @@
 // 入力した Markdown や画像はどこにも送信されない。
 import { loadPyodide } from "./pyodide/pyodide.mjs";
 
-const PY_FILES = ["__init__.py", "parser.py", "builder.py"];
+const PY_FILES = ["__init__.py", "parser.py", "builder.py", "preview.py"];
 const WHEELS = ["wheels/python_pptx-1.0.2-py3-none-any.whl", "wheels/xlsxwriter-3.3.5-py3-none-any.whl"];
 
 async function fetchBytes(url) {
@@ -27,12 +27,20 @@ const ready = (async () => {
   await py.runPythonAsync(`
 import sys, io, json
 sys.path.insert(0, "/home/pyodide")
-from md2pptx import convert, outline, parse
+from md2pptx import convert, outline, parse, preview
 
-def _convert(md, images, template):
+def _inputs(images, template):
     imgs = {k: bytes(v) for k, v in images.to_py().items()}   # JS の Map<string, Uint8Array> → dict
     # JS の null は JsNull になるので、バイト列を持つかどうかで判定する
     tpl = io.BytesIO(template.to_bytes()) if hasattr(template, "to_bytes") else "/home/pyodide/template.pptx"
+    return imgs, tpl
+
+def _preview(md, images, template):
+    imgs, tpl = _inputs(images, template)
+    return json.dumps(preview(md, template=tpl, images=imgs), ensure_ascii=False)
+
+def _convert(md, images, template):
+    imgs, tpl = _inputs(images, template)
     data, warnings = convert(md, template=tpl, images=imgs)
     meta = parse(md).meta
     return data, json.dumps({"warnings": warnings, "date": meta.get("date", ""),
@@ -55,7 +63,12 @@ self.onmessage = async (ev) => {
   const { id, type } = ev.data;
   try {
     const py = await ready;
-    if (type === "outline") {
+    if (type === "preview") {
+      const images = new Map(Object.entries(ev.data.images).map(([k, v]) => [k, new Uint8Array(v)]));
+      const tpl = ev.data.template ? new Uint8Array(ev.data.template) : undefined;
+      const out = py.globals.get("_preview")(ev.data.markdown, images, tpl);
+      post({ id, ok: true, data: JSON.parse(out) });
+    } else if (type === "outline") {
       const out = py.globals.get("_outline")(ev.data.markdown);
       post({ id, ok: true, slides: JSON.parse(out) });
     } else if (type === "convert") {

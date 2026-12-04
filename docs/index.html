@@ -22,6 +22,16 @@
   <section class="editor">
     <textarea id="md" spellcheck="false" placeholder="ここに Markdown を書きます。&#10;右の「書き方」を参照してください。"></textarea>
   </section>
+  <section class="preview">
+    <div class="preview-head">
+      <strong>プレビュー</strong>
+      <span id="pvstate"></span>
+      <span class="spacer"></span>
+      <label><input type="checkbox" id="pvauto" checked> 自動更新</label>
+      <button id="pvrefresh">更新</button>
+    </div>
+    <div class="preview-body" id="preview"><p class="muted">Markdown を入力すると、ここにスライドが表示されます</p></div>
+  </section>
   <aside>
     <div class="card">
       <h2>スライド構成</h2>

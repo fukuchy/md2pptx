@@ -1,4 +1,6 @@
 // 画面の操作。変換そのものは worker.js（ブラウザ内の Python）が行う。
+import { renderDeck } from "./preview.js";
+
 const $ = (id) => document.getElementById(id);
 const md = $("md");
 const images = new Map(); // ファイル名 -> File
@@ -18,6 +20,7 @@ worker.onmessage = (ev) => {
       ready = true;
       $("go").disabled = false;
       refreshOutline();
+      refreshPreview();
     }
     return;
   }
@@ -53,7 +56,78 @@ md.addEventListener("input", () => {
   localStorage.setItem(KEY, md.value);
   clearTimeout(timer);
   timer = setTimeout(refreshOutline, 300);
+  schedulePreview();
 });
+
+// ---- 変換に渡す入力（画像は Markdown で使っているものだけ）
+async function gatherInputs() {
+  const used = new Set(imageRefs());
+  const imgs = {};
+  const transfer = [];
+  for (const [name, file] of images) {
+    if (!used.has(name)) continue;
+    const buf = await file.arrayBuffer();
+    imgs[name] = buf;
+    transfer.push(buf);
+  }
+  const tplFile = $("tpl").files[0];
+  const template = tplFile ? await tplFile.arrayBuffer() : null;
+  if (template) transfer.push(template);
+  return { payload: { markdown: md.value, images: imgs, template }, transfer };
+}
+
+// ---- プレビュー
+let pvTimer;
+let pvSeq = 0;
+let pvFit = null;
+
+function schedulePreview(delay = 800) {
+  if (!$("pvauto").checked) {
+    $("pvstate").textContent = "（未更新）";
+    return;
+  }
+  clearTimeout(pvTimer);
+  $("preview").classList.add("stale");
+  pvTimer = setTimeout(refreshPreview, delay);
+}
+
+async function refreshPreview() {
+  if (!ready) return;
+  const body = $("preview");
+  if (!md.value.trim()) {
+    const p = document.createElement("p");
+    p.className = "muted";
+    p.textContent = "Markdown を入力すると、ここにスライドが表示されます";
+    body.replaceChildren(p);
+    body.classList.remove("stale");
+    $("pvstate").textContent = "";
+    pvFit = null;
+    return;
+  }
+  const mySeq = ++pvSeq;
+  $("pvstate").textContent = "更新中…";
+  try {
+    const { payload, transfer } = await gatherInputs();
+    const { data } = await call("preview", payload, transfer);
+    if (mySeq !== pvSeq) return; // もっと新しい依頼がある
+    const scroll = body.scrollTop;
+    pvFit = renderDeck(body, data);
+    body.scrollTop = scroll;
+    $("pvstate").textContent = `${data.slides.length} 枚`;
+  } catch (e) {
+    if (mySeq !== pvSeq) return;
+    $("pvstate").textContent = "エラー: " + e.message.split("\n").pop();
+  } finally {
+    if (mySeq === pvSeq) body.classList.remove("stale");
+  }
+}
+
+$("pvrefresh").onclick = () => refreshPreview();
+$("pvauto").onchange = () => {
+  if ($("pvauto").checked) schedulePreview(0);
+};
+$("tpl").onchange = () => schedulePreview(0);
+new ResizeObserver(() => pvFit && pvFit()).observe($("preview"));
 
 async function refreshOutline() {
   checkImages();
@@ -104,6 +178,7 @@ function addImage(file) {
   images.set(file.name, file);
   renderImages();
   checkImages();
+  schedulePreview(300);
 }
 
 function renderImages() {
@@ -127,6 +202,7 @@ function renderImages() {
       images.delete(name);
       renderImages();
       checkImages();
+      schedulePreview(300);
     };
     li.append(img, span, ins, del);
     ul.append(li);
@@ -182,19 +258,8 @@ $("go").onclick = async () => {
   btn.disabled = true;
   btn.textContent = "作成中…";
   try {
-    const used = new Set(imageRefs());
-    const imgs = {};
-    const transfer = [];
-    for (const [name, file] of images) {
-      if (!used.has(name)) continue;
-      const buf = await file.arrayBuffer();
-      imgs[name] = buf;
-      transfer.push(buf);
-    }
-    const tplFile = $("tpl").files[0];
-    const template = tplFile ? await tplFile.arrayBuffer() : null;
-    if (template) transfer.push(template);
-    const res = await call("convert", { markdown: md.value, images: imgs, template }, transfer);
+    const { payload, transfer } = await gatherInputs();
+    const res = await call("convert", payload, transfer);
     const date = res.info.date || new Date().toISOString().slice(0, 10);
     const name = `${res.info.filename || "進捗報告"}_${date}.pptx`.replace(/[\\/:*?"<>|]/g, "_");
     const blob = new Blob([res.bytes], {

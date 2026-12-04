@@ -1,4 +1,4 @@
-from .builder import convert, DEFAULT_TEMPLATE
+from .builder import convert, preview, DEFAULT_TEMPLATE
 from .parser import parse, outline
 
-__all__ = ["convert", "parse", "outline", "DEFAULT_TEMPLATE"]
+__all__ = ["convert", "preview", "parse", "outline", "DEFAULT_TEMPLATE"]

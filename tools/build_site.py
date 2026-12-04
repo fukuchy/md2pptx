@@ -45,7 +45,7 @@ def main():
     shutil.copyfile(tpl, os.path.join(DOCS, "template.pptx"))
     dst = os.path.join(DOCS, "py", "md2pptx")
     os.makedirs(dst, exist_ok=True)
-    for f in ("__init__.py", "parser.py", "builder.py"):
+    for f in ("__init__.py", "parser.py", "builder.py", "preview.py"):
         shutil.copyfile(os.path.join(ROOT, "md2pptx", f), os.path.join(dst, f))
     for f in ("sample.md", "figure.png"):
         shutil.copyfile(os.path.join(ROOT, "examples", f), os.path.join(DOCS, f))

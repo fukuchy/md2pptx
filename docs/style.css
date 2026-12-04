@@ -49,3 +49,31 @@
   .notice { font-size: 12px; color: var(--muted); }
   .status { font-size: 13px; color: var(--muted); }
   a { color: var(--blue); }
+
+  /* ---- 3 列レイアウト: エディタ | プレビュー | サイド */
+  main { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 320px; }
+  @media (max-width: 1100px) {
+    main { grid-template-columns: 1fr; height: auto; }
+    textarea { min-height: 50vh; }
+  }
+  .preview { display: flex; flex-direction: column; min-height: 0; }
+  .preview-head { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; font-size: 13px; color: var(--muted); }
+  .preview-head .spacer { flex: 1; }
+  .preview-head label { display: flex; align-items: center; gap: 4px; cursor: pointer; }
+  .preview-body { flex: 1; overflow: auto; min-height: 0; background: #e9ede4; border: 1px solid var(--line); border-radius: 8px; padding: 14px; }
+  .preview-body .muted { text-align: center; margin-top: 40px; }
+
+  /* ---- スライドの描画 */
+  .pv-list { display: flex; flex-direction: column; gap: 16px; }
+  .pv-card { position: relative; }
+  .pv-frame { position: relative; overflow: hidden; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.15); border-radius: 2px; }
+  .pv-no { font-size: 11px; color: var(--muted); margin: 0 0 3px 2px; }
+  .pv-stage { position: absolute; left: 0; top: 0; transform-origin: 0 0; background: #fff; overflow: hidden; }
+  .pv-shape { position: absolute; box-sizing: border-box; }
+  .pv-text { position: absolute; inset: 0; display: flex; flex-direction: column; overflow: visible; word-break: break-word; line-break: strict; }
+  .pv-p { margin: 0; }
+  .pv-table { border-collapse: collapse; table-layout: fixed; }
+  .pv-table td { box-sizing: border-box; overflow: hidden; word-break: break-word; }
+  .pv-overlay { position: absolute; left: 0; top: 0; pointer-events: none; overflow: visible; }
+  .pv-error { position: absolute; left: 10px; bottom: 10px; color: #b42318; font-size: 14px; }
+  .preview-body.stale .pv-list { opacity: .55; transition: opacity .2s; }
