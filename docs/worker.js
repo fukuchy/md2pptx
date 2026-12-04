@@ -52,6 +52,10 @@ def _convert(md, images, template, math_png, math_size):
 def _outline(md):
     return json.dumps(outline(md), ensure_ascii=False)
 
+def _meta(md):
+    meta = parse(md).meta
+    return json.dumps({"date": str(meta.get("date", "")), "filename": str(meta.get("filename", ""))}, ensure_ascii=False)
+
 def _math_list(md):
     return json.dumps(math_list(md), ensure_ascii=False)
 `);
@@ -85,6 +89,8 @@ self.onmessage = async (ev) => {
       const tpl = ev.data.template ? new Uint8Array(ev.data.template) : undefined;
       const out = py.globals.get("_preview")(ev.data.markdown, images, tpl, ...mathArgs(ev.data.math));
       post({ id, ok: true, data: JSON.parse(out) });
+    } else if (type === "meta") {
+      post({ id, ok: true, meta: JSON.parse(py.globals.get("_meta")(ev.data.markdown)) });
     } else if (type === "math") {
       const out = py.globals.get("_math_list")(ev.data.markdown);
       post({ id, ok: true, list: JSON.parse(out) });

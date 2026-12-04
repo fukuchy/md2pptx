@@ -92,5 +92,15 @@ $${powerpoint}      ← 省略すると画像
     <p class="notice">変換はすべてこのブラウザの中で行います。入力した文章・画像・テンプレートはどこにも送信されません（入力中の文章だけ、このブラウザに自動保存されます）。</p>
   </aside>
 </main>
+<dialog id="savedlg" aria-labelledby="savetitle">
+  <h2 id="savetitle">ファイル名を付けて保存</h2>
+  <label for="savename">ファイル名</label>
+  <input id="savename" type="text" spellcheck="false" autocomplete="off">
+  <p class="muted">保存先は、ブラウザのダウンロードの設定に従います（「保存前に保存場所を確認する」を有効にすると、毎回選べます）。</p>
+  <div class="dlg-buttons">
+    <button id="savecancel" type="button">キャンセル</button>
+    <button id="saveok" type="button" class="primary">保存</button>
+  </div>
+</dialog>
 </body>
 </html>

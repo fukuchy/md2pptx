@@ -77,3 +77,13 @@
   .pv-overlay { position: absolute; left: 0; top: 0; pointer-events: none; overflow: visible; }
   .pv-error { position: absolute; left: 10px; bottom: 10px; color: #b42318; font-size: 14px; }
   .preview-body.stale .pv-list { opacity: .55; transition: opacity .2s; }
+
+/* ファイル名の入力（保存場所を選べないブラウザ用） */
+dialog#savedlg { border: 1px solid var(--line); border-radius: 8px; padding: 20px 22px; width: min(460px, 90vw); }
+dialog#savedlg::backdrop { background: rgba(0, 0, 0, .25); }
+dialog#savedlg h2 { font-size: 16px; margin: 0 0 12px; }
+dialog#savedlg label { display: block; font-size: 13px; margin-bottom: 4px; }
+dialog#savedlg input { width: 100%; box-sizing: border-box; font: inherit; font-size: 14px; padding: 7px 9px;
+  border: 1px solid var(--line); border-radius: 6px; }
+dialog#savedlg .muted { font-size: 12px; margin: 10px 0 0; }
+.dlg-buttons { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }

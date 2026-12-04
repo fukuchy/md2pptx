@@ -348,26 +348,87 @@ $("sample").onclick = async () => {
 };
 
 // ---- 作成
+const PPTX_TYPE = "application/vnd.openxmlformats-officedocument.presentationml.presentation";
+
+function safeName(name) {
+  let n = (name || "").trim().replace(/[\\/:*?"<>|]/g, "_");
+  if (!n) n = "進捗報告";
+  if (!/\.pptx$/i.test(n)) n += ".pptx";
+  return n;
+}
+
+// 保存場所を選べないブラウザ用: ファイル名だけ尋ねる（保存先はブラウザのダウンロード設定に従う）
+function askName(defaultName) {
+  const dlg = $("savedlg");
+  const input = $("savename");
+  input.value = defaultName;
+  return new Promise((resolve) => {
+    const done = (v) => {
+      dlg.close();
+      $("saveok").onclick = $("savecancel").onclick = input.onkeydown = dlg.oncancel = null;
+      resolve(v);
+    };
+    $("saveok").onclick = () => done(input.value);
+    $("savecancel").onclick = () => done(null);
+    dlg.oncancel = () => done(null);
+    input.onkeydown = (e) => {
+      if (e.key === "Enter" && !e.isComposing) {
+        e.preventDefault();
+        done(input.value);
+      }
+    };
+    dlg.showModal();
+    input.focus();
+    input.setSelectionRange(0, input.value.replace(/\.pptx$/i, "").length); // 拡張子の手前まで選ぶ
+  });
+}
+
+// 保存先を決める。{ handle } か { name }、やめたら null
+async function chooseTarget(defaultName) {
+  if (window.showSaveFilePicker) {
+    try {
+      const handle = await window.showSaveFilePicker({
+        suggestedName: defaultName,
+        types: [{ description: "PowerPoint プレゼンテーション", accept: { [PPTX_TYPE]: [".pptx"] } }],
+      });
+      return { handle, name: handle.name };
+    } catch (e) {
+      if (e.name === "AbortError") return null; // 「キャンセル」
+      // 使えない場面（クリックから時間が経った など）は、名前を尋ねる方式にする
+    }
+  }
+  const name = await askName(defaultName);
+  return name === null ? null : { name: safeName(name) };
+}
+
 $("go").onclick = async () => {
   const btn = $("go");
   btn.disabled = true;
-  btn.textContent = "作成中…";
   try {
+    // 既定のファイル名（表紙の filename と date から）。保存ダイアログはクリック直後に開く必要がある
+    const { meta } = await call("meta", { markdown: md.value });
+    const date = meta.date || new Date().toISOString().slice(0, 10);
+    const target = await chooseTarget(safeName(`${meta.filename || "進捗報告"}_${date}`));
+    if (!target) return;
+    btn.textContent = "作成中…";
     const { payload, transfer } = await gatherInputs();
     const res = await call("convert", payload, transfer);
-    const date = res.info.date || new Date().toISOString().slice(0, 10);
-    const name = `${res.info.filename || "進捗報告"}_${date}.pptx`.replace(/[\\/:*?"<>|]/g, "_");
-    const blob = new Blob([res.bytes], {
-      type: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-    });
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(blob);
-    a.download = name;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+    const blob = new Blob([res.bytes], { type: PPTX_TYPE });
+    if (target.handle) {
+      const w = await target.handle.createWritable();
+      await w.write(blob);
+      await w.close();
+    } else {
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = target.name;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+    }
     const w = res.info.warnings;
-    if (w.length) showMsg("warn", "作成しました（注意: " + w.join(" / ") + "）");
-    else showMsg("", `「${name}」を作成しました`);
+    const done = target.handle ? `「${target.name}」を保存しました` : `「${target.name}」をダウンロードしました`;
+    if (w.length) showMsg("warn", done + "（注意: " + w.join(" / ") + "）");
+    else showMsg("", done);
   } catch (e) {
     showMsg("err", "失敗しました: " + e.message);
   } finally {
